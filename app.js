@@ -1365,7 +1365,7 @@
     gistInput.value = syncCfg ? syncCfg.gistId : '';
     elSyncPanel.appendChild(h('div', { class: 'sync-inner' },
       h('div', { class: 'sync-title' }, 'Cloud sync (private GitHub Gist)'),
-      h('label', {}, h('span', {}, 'Token'), tokenInput),
+      h('label', {}, h('span', {}, 'Token ', h('a', { href: 'https://github.com/settings/tokens/new?scopes=gist&description=AIP-C01-Reviewer-Sync', target: '_blank', rel: 'noopener noreferrer', style: { color: '#58a6ff', marginLeft: '6px', textDecoration: 'underline' } }, 'Create GitHub token (gist) \u2197')), tokenInput),
       h('label', {}, h('span', {}, 'Gist ID'), gistInput),
       h('div', { class: 'actions' },
         h('button', { class: 'btn-primary', onclick: function () { saveAndSync(tokenInput.value, gistInput.value); } }, 'Save & Sync Now'),
