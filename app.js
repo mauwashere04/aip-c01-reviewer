@@ -62,10 +62,38 @@
       return obj && typeof obj === 'object' ? obj : {};
     } catch (e) { return {}; }
   }
+  // Per-term change timestamps, only used so cloud sync can resolve Know it / Shaky conflicts.
+  var PAT_KEY = 'aip-c01-reviewer-progress-at';
+  var applyingRemote = false;
+  function loadJSON(key) {
+    try {
+      var raw = localStorage.getItem(key);
+      var o = raw ? JSON.parse(raw) : {};
+      return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+    } catch (e) { return {}; }
+  }
+  function copyObj(o) {
+    var c = {};
+    Object.keys(o).forEach(function (k) { c[k] = o[k]; });
+    return c;
+  }
   function saveProgress() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(progress)); } catch (e) { /* ignore */ }
+    if (!applyingRemote) {
+      var now = Date.now();
+      var ids = {};
+      Object.keys(progress).concat(Object.keys(progressSnap)).forEach(function (id) { ids[id] = true; });
+      Object.keys(ids).forEach(function (id) { if (progress[id] !== progressSnap[id]) progressAt[id] = now; });
+    }
+    progressSnap = copyObj(progress);
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(progress));
+      localStorage.setItem(PAT_KEY, JSON.stringify(progressAt));
+    } catch (e) { /* ignore */ }
+    if (!applyingRemote) schedulePush();
   }
   var progress = loadProgress();
+  var progressAt = loadJSON(PAT_KEY);
+  var progressSnap = copyObj(progress);
 
   // ---------- mistake log storage ----------
   var MISS_KEY = 'aip-c01-reviewer-mistakes';
@@ -93,6 +121,7 @@
   function saveMistakes() {
     if (mistakes.events.length > MAX_EVENTS) mistakes.events = mistakes.events.slice(-MAX_EVENTS);
     try { localStorage.setItem(MISS_KEY, JSON.stringify(mistakes)); } catch (e) { /* ignore */ }
+    if (!applyingRemote) schedulePush();
   }
   var mistakes = loadMistakes();
 
@@ -133,7 +162,23 @@
     if (picked !== undefined && picked !== null) ev.picked = picked;
     if (expected !== undefined && expected !== null) ev.expected = expected;
     mistakes.events.push(ev);
+    if (state.mode === 'qa') qaProgress(kind, id, correct);
     saveMistakes();
+  }
+  function trailingCorrect(id) {
+    var n = 0;
+    for (var i = mistakes.events.length - 1; i >= 0; i--) {
+      var ev = mistakes.events[i];
+      if (!ev || ev.id !== id) continue;
+      if (ev.correct) n++; else break;
+    }
+    return n;
+  }
+  // Endless Q&A: a wrong answer marks the term Shaky; 2+ answers right in a row mark it Know it.
+  function qaProgress(kind, id, correct) {
+    if (kind !== 'term') return;
+    var want = correct ? (trailingCorrect(id) >= 2 ? 'know' : progress[id]) : 'shaky';
+    if (want && want !== progress[id]) { progress[id] = want; saveProgress(); }
   }
   function missCount(id) {
     var r = mistakes.byItem[id];
@@ -170,7 +215,8 @@
 
   // ---------- state ----------
   var state = {
-    mode: 'home',
+    mode: 'qa',
+    qa: { last: null, n: 0 },
     mapSub: 'tool',
     compareQuiz: false,
     filter: { system: 'all', mock: false, shaky: false, missed: false },
@@ -186,6 +232,7 @@
   };
 
   var MODES = [
+    { id: 'qa', label: 'Endless Q&A', desc: 'Mixed questions forever, weighted toward what you miss.' },
     { id: 'home', label: 'Home' },
     { id: 'flash', label: 'Flashcards', desc: 'Flip cards, mark Know it or Shaky.' },
     { id: 'mcdef', label: 'MC: Definition', desc: 'See a term, pick the right definition.' },
@@ -273,6 +320,7 @@
   var elFooter = document.getElementById('footer');
 
   function render() {
+    renderSyncPill();
     renderTabs();
     renderProgress();
     renderFilters();
@@ -309,7 +357,7 @@
 
   function renderFilters() {
     clear(elFilters);
-    if (state.mode === 'home') return;
+    if (state.mode === 'home' || state.mode === 'qa') return;
     if (filterApplies()) {
       var sel = h('select', {
         id: 'f-system',
@@ -355,6 +403,7 @@
         if (window.confirm('Reset all saved progress (Know it / Shaky)?')) {
           try { localStorage.removeItem(STORE_KEY); } catch (err) { /* ignore */ }
           progress = {};
+          saveProgress();
           state.streak = 0;
           resetQueues();
           if (state.mode === 'flash') buildDeck();
@@ -367,6 +416,7 @@
   function renderView() {
     clear(elView);
     switch (state.mode) {
+      case 'qa': return viewQa();
       case 'home': return viewHome();
       case 'flash': return viewFlash();
       case 'mcdef': return viewChoice('mcdef', makeMcDef, 'Select the definition');
@@ -523,17 +573,17 @@
     if (!q.choices[i]) return;
     q.picked = i;
     recordAnswer(q.choices[i].correct);
-    logChoice(key, q, i);
+    logChoice(key === 'qa' ? q.type : key, q, i);
     render();
   }
-  function logChoice(key, q, i) {
+  function logChoice(type, q, i) {
     var ok = !!q.choices[i].correct;
     var exp = null;
     q.choices.forEach(function (c) { if (c.correct) exp = c.text; });
     var picked = q.choices[i].text;
-    if (key === 'mcdef' || key === 'mctool') logResult('term', q.term.id, key, ok, picked, exp);
-    else if (key === 'mapA') logResult('term', q.term.id, 'map', ok, picked, exp);
-    else if (key === 'cmp') logResult('comparison', q.cmp.id, 'compare', ok, picked, exp);
+    if (type === 'mcdef' || type === 'mctool') logResult('term', q.term.id, type, ok, picked, exp);
+    else if (type === 'mapA') logResult('term', q.term.id, 'map', ok, picked, exp);
+    else if (type === 'cmp') logResult('comparison', q.cmp.id, 'compare', ok, picked, exp);
   }
   function nextQuestion() {
     var key = curKey();
@@ -817,7 +867,11 @@
     var p = obj.progress && typeof obj.progress === 'object' ? obj.progress : {};
     Object.keys(p).forEach(function (id) { if (p[id] === 'know' || p[id] === 'shaky') progress[id] = p[id]; });
     saveProgress();
-    var inc = normalizeMistakes(obj.mistakes);
+    mergeMistakes(normalizeMistakes(obj.mistakes));
+    resetQueues();
+    return null;
+  }
+  function mergeMistakes(inc) {
     Object.keys(inc.byItem).forEach(function (id) {
       var a = mistakes.byItem[id], b = inc.byItem[id];
       if (!b || typeof b !== 'object') return;
@@ -836,8 +890,6 @@
     all.sort(function (x, y) { return x.ts < y.ts ? -1 : x.ts > y.ts ? 1 : 0; });
     mistakes.events = all.slice(-MAX_EVENTS);
     saveMistakes();
-    resetQueues();
-    return null;
   }
 
   function copyText(text, done) {
@@ -999,15 +1051,389 @@
   }
 
 
+  // ---------- endless Q&A ----------
+  var qaUnitList = null;
+  function qaUnits() {
+    if (qaUnitList) return qaUnitList;
+    qaUnitList = [];
+    terms.forEach(function (t) { qaUnitList.push({ kind: 'term', id: t.id }); });
+    comparisons.forEach(function (c) { qaUnitList.push({ kind: 'comparison', id: c.id }); });
+    systemQuizzes.forEach(function (s) { qaUnitList.push({ kind: 'sysquiz', id: s.id }); });
+    return qaUnitList;
+  }
+  // Shaky or missed (and not yet answered right twice in a row) items weigh 3x; 3+ misses weigh 4x.
+  function qaWeight(kind, id) {
+    var misses = missCount(id);
+    var mastered = kind === 'term' && progress[id] === 'know';
+    var flagged = (kind === 'term' && progress[id] === 'shaky') || (misses > 0 && !mastered && trailingCorrect(id) < 2);
+    return flagged ? (misses >= 3 ? 4 : 3) : 1;
+  }
+  function makeQa() {
+    var units = qaUnits();
+    if (!units.length) return null;
+    var last = state.qa.last;
+    var weights = units.map(function (u) { return (u.kind + ':' + u.id) === last ? 0 : qaWeight(u.kind, u.id); });
+    var total = weights.reduce(function (a, b) { return a + b; }, 0);
+    var pick = null, lastPositive = null, r = Math.random() * total;
+    for (var i = 0; i < units.length; i++) {
+      if (weights[i] <= 0) continue;
+      lastPositive = units[i];
+      r -= weights[i];
+      if (r < 0) { pick = units[i]; break; }
+    }
+    pick = pick || lastPositive || units[0];
+    state.qa.last = pick.kind + ':' + pick.id;
+    state.qa.n++;
+    var q;
+    if (pick.kind === 'term') {
+      var t = termById[pick.id];
+      var type = ['mcdef', 'mctool', 'mapA'][Math.floor(Math.random() * 3)];
+      if (type === 'mcdef') {
+        q = { type: type, term: t, choices: buildChoices(t, function (x) { return x.shortDef; }) };
+      } else if (type === 'mctool') {
+        q = { type: type, term: t, src: Math.random() < 0.5 ? 'shortDef' : 'examTrigger', choices: buildChoices(t, function (x) { return x.term; }) };
+      } else {
+        q = { type: type, term: t, choices: systems.map(function (s) { return { text: s.name, correct: s.id === t.systemId }; }) };
+      }
+    } else if (pick.kind === 'comparison') {
+      var c = cmpById[pick.id];
+      q = {
+        type: 'cmp', cmp: c,
+        choices: shuffle([
+          { text: termName(c.leftTerm), correct: c.correctSide === 'left' },
+          { text: termName(c.rightTerm), correct: c.correctSide === 'right' }
+        ])
+      };
+    } else {
+      var quiz = sqById[pick.id];
+      q = { type: 'mapB', quiz: quiz, ids: shuffle(quiz.correctTerms.concat(quiz.distractorTerms)), checked: {}, submitted: false, ok: null };
+      state.cur.mapB = q;
+    }
+    q.n = state.qa.n;
+    q.picked = null;
+    return q;
+  }
+  function nextQa() {
+    delete state.cur.qa;
+    delete state.cur.mapB;
+    render();
+    window.scrollTo(0, 0);
+  }
+  function qaDone(q) { return q.type === 'mapB' ? q.submitted : (q.picked !== null && q.picked !== undefined); }
+  function qaNote(q) {
+    var t = q.term;
+    if (q.type === 'mcdef') return t.examTrigger;
+    if (q.type === 'mctool') return t.term + ': ' + (q.src === 'shortDef' ? t.examTrigger : t.shortDef);
+    if (q.type === 'mapA') return t.term + ' is in ' + systemLabel(t.systemId) + '.';
+    if (q.type === 'cmp') return q.cmp.keyDifference;
+    return q.quiz.explanation;
+  }
+  function qaToggleList(q) {
+    var correctSet = {};
+    q.quiz.correctTerms.forEach(function (id) { correctSet[id] = true; });
+    return h('div', { class: 'choices' }, q.ids.map(function (id) {
+      var on = !!q.checked[id];
+      var cls = 'choice' + (on && !q.submitted ? ' sel' : '');
+      var tag = null;
+      if (q.submitted) {
+        if (correctSet[id] && on) { cls += ' correct'; tag = 'Correct'; }
+        else if (correctSet[id]) { cls += ' missed'; tag = 'Missed'; }
+        else if (on) { cls += ' wrong'; tag = 'Wrongly picked'; }
+        else cls += ' dim';
+      }
+      return h('button', { class: cls, disabled: q.submitted, 'aria-pressed': on ? 'true' : 'false', onclick: function () { toggleB(id); } },
+        h('span', { class: 'num' }, on ? '\u2611' : '\u2610'), h('span', { class: 'grow' }, termName(id)),
+        tag ? h('span', { class: 'tag' }, tag) : null);
+    }));
+  }
+  function viewQa() {
+    var q = state.cur.qa;
+    if (!q) q = state.cur.qa = makeQa();
+    if (!q) { elView.appendChild(emptyMsg('No questions available.')); return; }
+    var label = { mcdef: 'Pick the definition', mctool: 'Match the tool', mapA: 'Which system?', cmp: q.cmp ? q.cmp.title : '', mapB: 'Select all that apply' }[q.type];
+    var prompt = q.type === 'mcdef' || q.type === 'mapA' ? q.term.term
+      : q.type === 'mctool' ? q.term[q.src]
+      : q.type === 'cmp' ? q.cmp.quizPrompt : q.quiz.prompt;
+    var done = qaDone(q);
+    var card = h('div', { class: 'card qa-card' },
+      h('div', { class: 'q-label' }, 'Question ' + q.n + ' \u00b7 ' + label),
+      h('div', { class: 'q-prompt' }, prompt),
+      q.type === 'mapB' ? qaToggleList(q) : choiceList('qa', q));
+    if (q.type === 'mapB' && !done) {
+      card.appendChild(h('button', { class: 'btn-primary qa-next', onclick: submitB }, 'Submit'));
+    }
+    if (done) {
+      var ok = q.type === 'mapB' ? q.ok : q.choices[q.picked].correct;
+      card.appendChild(h('div', { class: 'feedback qa-fb' },
+        h('span', { class: 'verdict ' + (ok ? 'good' : 'bad') }, ok ? 'Correct. ' : 'Wrong. '),
+        h('span', {}, qaNote(q))));
+      card.appendChild(h('button', { class: 'btn-primary qa-next', onclick: nextQa }, 'Next \u2192'));
+    }
+    elView.appendChild(card);
+  }
+
+  // ---------- cloud sync (private GitHub Gist, optional) ----------
+  var SYNC_KEY = 'aip-c01-reviewer-sync';
+  var GIST_FILE = 'aip-c01-reviewer-sync.json';
+  var elSync = document.getElementById('sync');
+  var elSyncPanel = document.getElementById('syncpanel');
+  var syncCfg = loadSyncCfg();
+  var sync = { status: syncCfg ? 'idle' : 'off', busy: false, again: false, force: false, timer: null, open: false, msg: '' };
+
+  function loadSyncCfg() {
+    var o = loadJSON(SYNC_KEY);
+    return (o.token && o.gistId) ? { token: String(o.token), gistId: String(o.gistId), lastSync: o.lastSync || null } : null;
+  }
+  function saveSyncCfg() {
+    try {
+      if (syncCfg) localStorage.setItem(SYNC_KEY, JSON.stringify(syncCfg));
+      else localStorage.removeItem(SYNC_KEY);
+    } catch (e) { /* ignore */ }
+  }
+  function stable(v) {
+    if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
+    if (v && typeof v === 'object') {
+      return '{' + Object.keys(v).sort().map(function (k) { return JSON.stringify(k) + ':' + stable(v[k]); }).join(',') + '}';
+    }
+    return JSON.stringify(v);
+  }
+  function localSnapshot() { return { progress: progress, progressAt: progressAt, mistakes: mistakes }; }
+  function payloadText() {
+    return JSON.stringify({ progress: progress, progressAt: progressAt, mistakes: mistakes, updatedAt: new Date().toISOString() });
+  }
+  function gistFiles() {
+    var files = {};
+    files[GIST_FILE] = { content: payloadText() };
+    return files;
+  }
+  function gistApi(token, method, path, body) {
+    var headers = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json' };
+    if (body) headers['Content-Type'] = 'application/json';
+    return Promise.resolve().then(function () {
+      return fetch('https://api.github.com' + path, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined });
+    }).then(function (r) {
+        if (!r.ok) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+        return r.json();
+      });
+  }
+  function errText(err) {
+    var s = err && err.status;
+    if (s === 401) return 'GitHub rejected the token (401).';
+    if (s === 403) return 'GitHub refused the request (403). Check the gist scope or rate limit.';
+    if (s === 404) return 'Gist not found (404). Check the Gist ID and token.';
+    if (s) return 'GitHub error ' + s + '.';
+    return 'Network error. Working locally.';
+  }
+
+  // Merge remote data into local. Mistakes use the same merge as Import Backup.
+  // Know it / Shaky: the newer per-term change wins (progressAt), deletions included.
+  function mergeRemote(remote) {
+    var before = stable(localSnapshot());
+    applyingRemote = true;
+    try {
+      var rp = remote && remote.progress && typeof remote.progress === 'object' ? remote.progress : {};
+      var ra = remote && remote.progressAt && typeof remote.progressAt === 'object' ? remote.progressAt : {};
+      var ids = {};
+      [progress, progressAt, rp, ra].forEach(function (o) { Object.keys(o).forEach(function (id) { ids[id] = true; }); });
+      Object.keys(ids).forEach(function (id) {
+        var ta = progressAt[id] || 0, tb = Number(ra[id]) || 0;
+        var rv = (rp[id] === 'know' || rp[id] === 'shaky') ? rp[id] : undefined;
+        if (tb > ta || (tb === ta && progress[id] === undefined && rv !== undefined)) {
+          if (rv === undefined) delete progress[id]; else progress[id] = rv;
+          if (tb) progressAt[id] = tb;
+        }
+      });
+      saveProgress();
+      mergeMistakes(normalizeMistakes(remote && remote.mistakes));
+    } finally {
+      applyingRemote = false;
+    }
+    return stable(localSnapshot()) !== before;
+  }
+
+  function syncNow(force) {
+    if (!syncCfg || navigator.onLine === false) return Promise.resolve();
+    if (sync.busy) { sync.again = true; sync.force = sync.force || !!force; return Promise.resolve(); }
+    sync.busy = true;
+    sync.status = 'syncing';
+    renderSyncPill();
+    var cfg = syncCfg;
+    return gistApi(cfg.token, 'GET', '/gists/' + encodeURIComponent(cfg.gistId)).then(function (g) {
+      var f = g && g.files && g.files[GIST_FILE];
+      var remote = null;
+      if (f && typeof f.content === 'string') { try { remote = JSON.parse(f.content); } catch (e) { remote = null; } }
+      var changed = mergeRemote(remote || {});
+      var same = !!remote && stable({ progress: remote.progress || {}, progressAt: remote.progressAt || {}, mistakes: normalizeMistakes(remote.mistakes) }) === stable(localSnapshot());
+      if (!force && same) return changed;
+      return gistApi(cfg.token, 'PATCH', '/gists/' + encodeURIComponent(cfg.gistId), { files: gistFiles() }).then(function () { return changed; });
+    }).then(function (changed) {
+      if (syncCfg === cfg) { cfg.lastSync = Date.now(); saveSyncCfg(); }
+      sync.status = 'ok';
+      sync.msg = '';
+      if (changed) render();
+    }, function (err) {
+      sync.status = 'error';
+      sync.msg = errText(err);
+    }).then(function () {
+      sync.busy = false;
+      renderSyncPill();
+      if (sync.again) {
+        var f2 = sync.force;
+        sync.again = false;
+        sync.force = false;
+        syncNow(f2);
+      }
+    });
+  }
+  // Debounced: 2 seconds after the last change, merge with the Gist and PATCH it.
+  function schedulePush() {
+    if (!syncCfg) return;
+    if (sync.timer) clearTimeout(sync.timer);
+    sync.timer = setTimeout(function () { sync.timer = null; syncNow(true); }, 2000);
+  }
+
+  function agoText(ts) {
+    var s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (s < 60) return 'just now';
+    if (s < 3600) return Math.floor(s / 60) + 'm ago';
+    if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+    return Math.floor(s / 86400) + 'd ago';
+  }
+  function renderSyncPill() {
+    if (!elSync) return;
+    var txt, cls;
+    if (!syncCfg) { txt = 'Sync: Off'; cls = 'off'; }
+    else if (sync.status === 'syncing') { txt = 'Syncing...'; cls = 'busy'; }
+    else if (sync.status === 'error') { txt = 'Sync error'; cls = 'err'; }
+    else if (syncCfg.lastSync) { txt = 'Synced ' + agoText(syncCfg.lastSync); cls = 'ok'; }
+    else { txt = 'Sync: On'; cls = 'ok'; }
+    clear(elSync);
+    elSync.appendChild(h('button', {
+      class: 'sync-pill ' + cls,
+      title: sync.msg || '',
+      'aria-expanded': sync.open ? 'true' : 'false',
+      onclick: function (e) { e.currentTarget.blur(); sync.open = !sync.open; renderSyncPanel(); renderSyncPill(); }
+    }, txt));
+    var m = document.getElementById('sync-msg');
+    if (m) m.textContent = sync.msg;
+  }
+
+  function pairingLink() {
+    var base = window.location.protocol === 'file:' ? window.location.href.split('#')[0] : window.location.origin + window.location.pathname;
+    return base + '#pair=' + encodeURIComponent(btoa(JSON.stringify({ t: syncCfg.token, g: syncCfg.gistId })));
+  }
+  function setSyncMsg(text) {
+    sync.msg = text;
+    var m = document.getElementById('sync-msg');
+    if (m) m.textContent = text;
+  }
+  function saveAndSync(tokenIn, gistIn) {
+    var token = (tokenIn || '').trim() || (syncCfg ? syncCfg.token : '');
+    var gistId = (gistIn || '').trim();
+    if (!token) { setSyncMsg('Enter a GitHub token with the gist scope.'); return; }
+    function connect(id) {
+      var same = syncCfg && syncCfg.gistId === id;
+      syncCfg = { token: token, gistId: id, lastSync: same ? syncCfg.lastSync : null };
+      saveSyncCfg();
+      sync.status = 'idle';
+      sync.msg = '';
+      renderSyncPanel();
+      renderSyncPill();
+      return syncNow(true).then(function () {
+        if (sync.status === 'ok') setSyncMsg('Connected. Use Copy Pairing Link to set up your phone.');
+        renderSyncPanel();
+      });
+    }
+    if (gistId) { connect(gistId); return; }
+    if (navigator.onLine === false) { setSyncMsg('Offline. Try again when connected.'); return; }
+    sync.status = 'syncing';
+    renderSyncPill();
+    gistApi(token, 'POST', '/gists', { description: 'AIP-C01 Term Reviewer sync', public: false, files: gistFiles() })
+      .then(function (g) { return connect(String(g.id)); })
+      .catch(function (err) { sync.status = 'error'; renderSyncPill(); setSyncMsg(errText(err)); });
+  }
+
+  function renderSyncPanel() {
+    if (!elSyncPanel) return;
+    clear(elSyncPanel);
+    elSyncPanel.hidden = !sync.open;
+    if (!sync.open) return;
+    var tokenInput = h('input', { type: 'password', autocomplete: 'off', 'aria-label': 'GitHub token',
+      placeholder: syncCfg ? 'Token saved (leave blank to keep)' : 'GitHub token (gist scope)' });
+    var gistInput = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Gist ID',
+      placeholder: 'Gist ID (blank = create a private Gist)' });
+    gistInput.value = syncCfg ? syncCfg.gistId : '';
+    elSyncPanel.appendChild(h('div', { class: 'sync-inner' },
+      h('div', { class: 'sync-title' }, 'Cloud sync (private GitHub Gist)'),
+      h('label', {}, h('span', {}, 'Token'), tokenInput),
+      h('label', {}, h('span', {}, 'Gist ID'), gistInput),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn-primary', onclick: function () { saveAndSync(tokenInput.value, gistInput.value); } }, 'Save & Sync Now'),
+        h('button', { disabled: !syncCfg, onclick: function () {
+          copyText(pairingLink(), function (ok) {
+            setSyncMsg(ok ? 'Pairing link copied. Open it once on your phone.' : 'Copy blocked on this browser.');
+          });
+        } }, 'Copy Pairing Link'),
+        h('button', { class: 'danger', disabled: !syncCfg, onclick: function () {
+          if (sync.timer) { clearTimeout(sync.timer); sync.timer = null; }
+          syncCfg = null;
+          saveSyncCfg();
+          sync.status = 'off';
+          sync.msg = 'Disconnected on this device. Local data is kept.';
+          renderSyncPanel();
+          renderSyncPill();
+        } }, 'Disconnect Sync')),
+      h('div', { class: 'sync-msg', id: 'sync-msg' }, sync.msg),
+      h('div', { class: 'sync-note' }, 'The token stays in this browser only. The pairing link contains it, so only share it with your own devices.')));
+  }
+
+  // Opening <page>#pair=... once saves the token + gist id, hides the hash, then pulls.
+  function handlePairing() {
+    var m = /[#&]pair=([^&]+)/.exec(window.location.hash || '');
+    if (!m) return;
+    try {
+      var o = JSON.parse(atob(decodeURIComponent(m[1])));
+      if (o && o.t && o.g) {
+        syncCfg = { token: String(o.t), gistId: String(o.g), lastSync: null };
+        saveSyncCfg();
+        sync.status = 'idle';
+      }
+    } catch (e) { /* ignore a bad link */ }
+    try { window.history.replaceState(null, '', window.location.pathname + window.location.search); } catch (e) { /* ignore */ }
+  }
+
   // ---------- keyboard ----------
   document.addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     var t = e.target;
     var tag = t && t.tagName;
-    if (tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && t.type === 'text')) return;
+    if (tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && t.type !== 'checkbox')) return;
     var key = e.key;
     var m = state.mode;
     if (m === 'home' || m === 'mistakes') return;
+
+    if (m === 'qa') {
+      var qq = state.cur.qa;
+      if (!qq) return;
+      var done = qaDone(qq);
+      var isNum = /^[1-9]$/.test(key);
+      if (key === ' ' || key === 'Spacebar') {
+        e.preventDefault();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        if (done) nextQa(); else if (qq.type === 'mapB') submitB();
+      } else if (isNum) {
+        var n0 = parseInt(key, 10) - 1;
+        if (qq.type === 'mapB') { if (qq.ids[n0]) toggleB(qq.ids[n0]); }
+        else if (!done) answerChoice('qa', n0);
+      } else if (key === 'Enter' && tag !== 'BUTTON') {
+        e.preventDefault();
+        if (done) nextQa(); else if (qq.type === 'mapB') submitB();
+      } else if (key === 'ArrowRight' && done) {
+        e.preventDefault();
+        nextQa();
+      }
+      return;
+    }
 
     if (m === 'flash') {
       if (key === ' ' || key === 'Spacebar') {
@@ -1046,5 +1472,11 @@
     }
   });
 
+  handlePairing();
   render();
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') syncNow(false);
+  });
+  window.setInterval(renderSyncPill, 30000);
+  syncNow(false);
 })();
