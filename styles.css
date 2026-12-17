@@ -277,6 +277,44 @@ kbd {
 .mist-recent ol { padding-left: 22px; margin: 10px 0 0; }
 .mist-recent li { margin-bottom: 10px; overflow-wrap: anywhere; }
 
+/* ---------- endless Q&A ---------- */
+.choice { min-height: 48px; align-items: center; width: 100%; }
+.choice .grow { flex: 1; min-width: 0; }
+.choice .tag { margin-left: auto; font-size: 0.8rem; font-weight: 700; flex: none; }
+.choice.sel { border-color: var(--accent); background: rgba(79, 156, 255, 0.16); }
+.choice.missed { background: var(--warn-bg); border-color: var(--warn); }
+.qa-card .choice:disabled { opacity: 1; }
+.qa-card .choice.dim:disabled { opacity: 0.55; }
+.qa-fb { font-size: 1rem; }
+.qa-fb .verdict { display: inline; font-size: 1.05rem; margin: 0; }
+.qa-next { display: block; width: 100%; min-height: 56px; margin-top: 16px; font-size: 1.15rem; }
+
+/* ---------- cloud sync ---------- */
+.sync { display: flex; align-items: center; }
+.sync-pill { font-size: 0.8rem; padding: 4px 12px; border-radius: 999px; color: var(--muted); white-space: nowrap; }
+.sync-pill.ok { color: var(--good); border-color: var(--good); }
+.sync-pill.busy { color: var(--accent); border-color: var(--accent); }
+.sync-pill.err { color: #ff9c96; border-color: var(--bad); }
+.syncpanel[hidden] { display: none; }
+.syncpanel { background: var(--panel); border-bottom: 1px solid var(--border); padding: 12px 16px; }
+.sync-inner { max-width: 980px; margin: 0 auto; display: grid; gap: 10px; }
+.sync-title { font-weight: 700; }
+.sync-inner label { display: grid; gap: 4px; color: var(--muted); font-size: 0.85rem; }
+.sync-inner input {
+  font: inherit;
+  font-size: 1rem;
+  width: 100%;
+  min-height: 44px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.sync-inner .actions { margin-top: 0; }
+.sync-msg { min-height: 1.2em; font-size: 0.9rem; color: var(--warn); overflow-wrap: anywhere; }
+.sync-note { font-size: 0.8rem; color: var(--muted); }
+
 /* ---------- iPhone / mobile ---------- */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { overflow-x: hidden; }
