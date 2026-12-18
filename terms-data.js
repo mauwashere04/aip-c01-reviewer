@@ -5777,7 +5777,7 @@ window.AIP_C01_DATA = {
     },
     {
       "id": "sq-11",
-      "prompt": "Pick all governance, review and compliance tools added from Test 2.",
+      "prompt": "Pick all governance, standards, code review, and model documentation tools (excluding runtime logging or audit traces).",
       "systemId": "sec",
       "correctTerms": [
         "well-architected-genai-lens",
@@ -5810,7 +5810,7 @@ window.AIP_C01_DATA = {
     },
     {
       "id": "sq-13",
-      "prompt": "Pick all patterns that keep a Bedrock workflow working through throttling or outages (Tests 3-6).",
+      "prompt": "Pick all patterns that keep a Bedrock workflow working through throttling or outages.",
       "systemId": "orch",
       "correctTerms": [
         "circuit-breaker-pattern",
@@ -5827,7 +5827,7 @@ window.AIP_C01_DATA = {
     },
     {
       "id": "sq-14",
-      "prompt": "Pick all ways to enforce guardrails or prove governance across accounts (Tests 3-6).",
+      "prompt": "Pick all ways to enforce guardrails or prove governance across accounts.",
       "systemId": "sec",
       "correctTerms": [
         "org-bedrock-policies",
@@ -5844,7 +5844,7 @@ window.AIP_C01_DATA = {
     },
     {
       "id": "sq-15",
-      "prompt": "Pick all Knowledge Bases settings that fix retrieval quality or ingestion problems (Tests 3-6).",
+      "prompt": "Pick all Knowledge Bases settings that fix retrieval quality or ingestion problems.",
       "systemId": "bedrock",
       "correctTerms": [
         "kb-advanced-parsing",
@@ -5862,7 +5862,7 @@ window.AIP_C01_DATA = {
     },
     {
       "id": "sq-16",
-      "prompt": "Pick all tools for testing and evaluating GenAI releases (Tests 3-6).",
+      "prompt": "Pick all tools for testing and evaluating GenAI releases.",
       "systemId": "obs",
       "correctTerms": [
         "cloudwatch-synthetics",
